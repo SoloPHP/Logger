@@ -7,4 +7,5 @@ namespace Solo\Logger\Tests\Fixtures;
 enum Status: string
 {
     case Active = 'active';
+    case Invalid = "\xB1";
 }

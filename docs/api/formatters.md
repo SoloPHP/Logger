@@ -130,7 +130,7 @@ final readonly class ContextNormalizer
 
 `withDateFormat()` returns a normalizer with the same limits and redaction and another date format; a formatter given a `dateFormat` uses it on the normalizer you pass.
 
-`interpolate()` returns the message the built-in formatters write: each `{key}` replaced with the value under `key` when it normalizes to text, a number, a boolean or `null`, an exception as `Class: message`, a redacted key as `[redacted]`; then cut to `$maxStringLength` and made valid UTF-8. It converts only the values the message names. See [Messages](/features/formatters#messages).
+`interpolate()` takes the **original context** and returns a valid UTF-8 message. It expands each `{key}` to text, a number, a boolean or `null`. Exceptions read `Class: message`. Redacted keys read `[redacted]`, including arrays. Missing keys and other arrays leave the placeholder intact. Expansion stops at `$maxStringLength` and converts each referenced key at most once. See [Messages](/features/formatters#messages).
 
 `encode()` writes JSON the way the built-in formatters do: one line, slashes and Unicode unescaped, invalid UTF-8 substituted, zero fractions kept. It throws `JsonException` only for data `normalize()` never returns, such as `NAN`.
 

@@ -49,7 +49,7 @@ final readonly class FileWriter implements WriterInterface
 
 The constructor touches no file. Each `write()` appends the record and `\n` to the file, under an exclusive lock on the sibling `.lock` file, rotating and pruning when the options say so. The record is written as it is: a line break inside it, which no built-in formatter produces, splits it over several lines. See [Log Rotation](/features/rotation).
 
-**`write()` throws** `WriteException` — the directory cannot be created; the lock or the log file cannot be opened, or is a symlink or not a regular file; locking, writing, flushing, rotating or pruning fails. A failed rotation or pruning throws after the record was appended. See [Failures](/features/rotation#failures).
+`write()` throws `WriteException` if directory creation, opening, locking, writing, flushing, rotation or pruning fails. The log and lock files must be regular files. The writer rejects symlinks. With interval or calendar rotation it also rejects a lock file with multiple hard links before appending the record. A failed rotation or pruning can throw after the record was appended. See [Failures](/features/rotation#failures).
 
 ---
 
@@ -93,7 +93,7 @@ final readonly class RotationOptions
 | Property | Description |
 |----------|-------------|
 | `$maxBytes` | Rotate before a record would take the active file past this size |
-| `$intervalSeconds` | Rotate on the first write this many seconds after the active period began |
+| `$intervalSeconds` | Rotate on the first write after the full interval has elapsed, measured with microsecond precision |
 | `$schedule` | Rotate on the first write in a new hour, day, week or month of the writer's clock |
 | `$maxFiles` | Keep this many archives, deleting the oldest after a rotation |
 

@@ -57,6 +57,78 @@ final class ContextNormalizerTest extends TestCase
         return [[new JsonFormatter()], [new LineFormatter()], [new LogfmtFormatter()]];
     }
 
+    #[DataProvider('formatters')]
+    public function testMessageAndContextUseTheSameConversionForEachRecord(FormatterInterface $formatter): void
+    {
+        $value = new CountingStringable();
+        $record = new LogRecord('info', '{x}/{x}', ['x' => $value], new \DateTimeImmutable());
+        self::assertSame(3, substr_count($formatter->format($record), 'converted'));
+        self::assertSame(1, $value->conversions);
+        $formatter->format($record);
+        self::assertSame(2, $value->conversions);
+    }
+
+    public function testPlaceholdersDoNotDependOnTheContextItemBudget(): void
+    {
+        $normalizer = new ContextNormalizer(maxItems: 1, redactKeys: ['secret']);
+        $formatter = new JsonFormatter(normalizer: $normalizer);
+        $context = ['first' => 1, 'second' => new CountingStringable(), 'secret' => ['token'], 'third' => 3];
+        $record = new LogRecord('info', '{second} {secret} {third}', $context, new \DateTimeImmutable());
+        $fields = json_decode($formatter->format($record), true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame('converted [redacted] 3', $fields['message']);
+        self::assertSame(['first' => 1, 'second' => '[item limit]'], $fields['context']);
+    }
+
+    public function testAConvertedValueCanMatchTheItemLimitMarker(): void
+    {
+        $kept = new CountingStringable('[item limit]');
+        $omitted = new CountingStringable('still available');
+        $record = new LogRecord('info', '{0} {1}', [$kept, $omitted], new \DateTimeImmutable());
+        $formatter = new JsonFormatter(normalizer: new ContextNormalizer(maxItems: 1));
+        $fields = json_decode($formatter->format($record), true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame('[item limit] still available', $fields['message']);
+        self::assertSame([1, 1], [$kept->conversions, $omitted->conversions]);
+    }
+
+    public function testReusingATruncatedConversionDoesNotSplitItsMarker(): void
+    {
+        $value = new CountingStringable('abc😀');
+        $formatter = new JsonFormatter(normalizer: new ContextNormalizer(maxStringLength: 5));
+        $record = new LogRecord('info', '>{key}!', ['key' => $value], new \DateTimeImmutable());
+        $fields = json_decode($formatter->format($record), true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame('abc[truncated]', $fields['context']['key']);
+        self::assertSame('>abc[truncated]', $fields['message']);
+        self::assertSame(1, $value->conversions);
+    }
+
+    public function testDatePlaceholderReusesItsConversionUnderANumericKey(): void
+    {
+        $date = new class extends \DateTimeImmutable {
+            public int $calls = 0;
+
+            #[\Override]
+            public function format(string $format): string
+            {
+                return 'date-' . ++$this->calls;
+            }
+        };
+        $formatter = new JsonFormatter();
+        $record = new LogRecord('info', '{0} {missing} {nil}', [$date, 'nil' => null], new \DateTimeImmutable());
+        $fields = json_decode($formatter->format($record), true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame('date-1 {missing} null', $fields['message']);
+        self::assertSame('date-1', $fields['context'][0]);
+        self::assertSame(1, $date->calls);
+    }
+
+    public function testConvertingAPlaceholderDoesNotChangeAReferencedContextValue(): void
+    {
+        $value = new CountingStringable();
+        $record = new LogRecord('info', '{key}', ['key' => &$value], new \DateTimeImmutable());
+        (new JsonFormatter())->format($record);
+        self::assertInstanceOf(CountingStringable::class, $value);
+        self::assertSame(1, $value->conversions);
+    }
+
     public function testSilencedAndExcludedErrorsDoNotMakeAValueUnprintable(): void
     {
         $silenced = new class implements \Stringable {
@@ -262,6 +334,13 @@ final class ContextNormalizerTest extends TestCase
         ], $context);
     }
 
+    public function testEnumStringsRespectTheStringLimitAndUtf8(): void
+    {
+        $normalizer = new ContextNormalizer(maxStringLength: 3);
+        $context = $normalizer->normalize([Status::Active, Suit::Hearts, Status::Invalid]);
+        self::assertSame(['act[truncated]', 'Hea[truncated]', "\u{FFFD}"], $context);
+    }
+
     public function testSpecialValuesAreRepresentedWithoutExposingObjectProperties(): void
     {
         $resource = fopen('php://memory', 'r+');
@@ -371,6 +450,30 @@ final class ContextNormalizerTest extends TestCase
         $normalizer = new ContextNormalizer(maxStringLength: 8);
         self::assertSame('User ann[truncated]', $normalizer->interpolate('User {name} signed in', ['name' => 'ann']));
         self::assertSame("bad \u{FFFD}", $normalizer->interpolate("bad \xB1", []));
+    }
+
+    public function testRepeatedExpansionsStopAtTheMessageLimit(): void
+    {
+        $later = new CountingStringable();
+        $normalizer = new ContextNormalizer(maxStringLength: 8);
+        $message = $normalizer->interpolate(str_repeat('{x}', 3000) . '{later}', ['x' => '12345', 'later' => $later]);
+        self::assertSame('12345123[truncated]', $message);
+        self::assertSame(0, $later->conversions);
+    }
+
+    public function testInterpolationTruncatesOnlyOnceAndDoesNotExpandReplacementsAgain(): void
+    {
+        $normalizer = new ContextNormalizer(maxStringLength: 3);
+        self::assertSame('[truncated]', $normalizer->interpolate('{x}', ['x' => '😀']));
+        self::assertSame('{y}', $normalizer->interpolate('{x}', ['x' => '{y}', 'y' => 1]));
+        self::assertSame('123', $normalizer->interpolate('123{empty}', ['empty' => '']));
+        self::assertSame('123', $normalizer->interpolate('{long_name}', ['long_name' => '123']));
+    }
+
+    public function testLargestStringLimitDoesNotOverflowWithAnEmptyReplacement(): void
+    {
+        $normalizer = new ContextNormalizer(maxStringLength: PHP_INT_MAX);
+        self::assertSame('tail', $normalizer->interpolate('{empty}tail', ['empty' => '']));
     }
 
     public function testRedactedKeysAreHiddenAtEveryDepthAndInPlaceholders(): void

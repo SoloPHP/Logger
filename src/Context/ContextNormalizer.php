@@ -17,6 +17,7 @@ final readonly class ContextNormalizer
 
     private const int JSON_FLAGS = JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
         | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PRESERVE_ZERO_FRACTION;
+    private const string TRUNCATED = '[truncated]';
 
     /** @var array<array-key, true> the redacted keys, lowercase */
     private array $redacted;
@@ -69,25 +70,66 @@ final readonly class ContextNormalizer
      */
     public function interpolate(string $message, array $context): string
     {
-        if (!str_contains($message, '{') || (int) preg_match_all('/\{([^{}]+)\}/', $message, $matches) === 0) {
+        if ($context === []) {
             return $this->normalizeString($message);
         }
-        $replace = [];
-        foreach (array_unique($matches[1]) as $name) {
-            if (!array_key_exists($name, $context) || is_array($context[$name])) {
-                continue;
+
+        [$context, $normalized] = MessageContext::unpack($context);
+        // Only the extra entry past the limit is a marker. A conversion may produce the same text.
+        $omitted = count($normalized) > $this->maxItems ? (string) array_key_last($normalized) : null;
+
+        // Expand in one pass. Even a short template can expand to megabytes before truncation with strtr().
+        $offset = 0;
+        $remaining = $this->maxStringLength;
+        $result = '';
+        $replacements = [];
+        while (preg_match('/\{([^{}]+)\}/', $message, $match, PREG_OFFSET_CAPTURE, $offset) === 1) {
+            [$token, $start] = $match[0];
+            $literal = $start - $offset;
+            if ($literal > $remaining) {
+                break;
             }
-            $value = $context[$name];
-            $text = match (true) {
-                $this->isRedacted($name) => '[redacted]',
-                $value instanceof \Throwable => $this->normalizeString(
-                    get_debug_type($value) . ': ' . $value->getMessage(),
-                ),
-                default => $this->normalizeLeaf($value),
-            };
-            $replace['{' . $name . '}'] = is_string($text) ? $text : self::encode($text);
+            $result .= substr($message, $offset, $literal);
+            $remaining -= $literal;
+
+            $name = $match[1][0];
+            if (!isset($replacements[$name]) && array_key_exists($name, $context)) {
+                $converted = $name === $omitted ? null : ($normalized[$name] ?? null);
+                $replacements[$name] = $this->placeholder($name, $context[$name], $converted);
+            }
+            $text = $replacements[$name] ?? $token;
+            if (strlen($text) > $remaining) {
+                // A reused conversion may have backed up to a UTF-8 boundary. Keep its marker intact.
+                if (
+                    $text === ($normalized[$name] ?? null)
+                    && strlen($text) > $this->maxStringLength
+                    && str_ends_with($text, self::TRUNCATED)
+                    && strlen($text) - strlen(self::TRUNCATED) <= $remaining
+                ) {
+                    return self::validUtf8($result . $text);
+                }
+                // Keep the next byte so normalizeString can detect a split UTF-8 character.
+                return $this->normalizeString($result . substr($text, 0, $remaining + 1));
+            }
+            $result .= $text;
+            $remaining -= strlen($text);
+            $offset = $start + strlen($token);
         }
-        return $this->normalizeString(strtr($message, $replace));
+        $length = strlen($message) - $offset > $remaining ? $remaining + 1 : null;
+        return $this->normalizeString($result . substr($message, $offset, $length));
+    }
+
+    private function placeholder(string $name, mixed $value, mixed $converted): string
+    {
+        $text = match (true) {
+            $this->isRedacted($name) => '[redacted]',
+            is_array($value) => '{' . $name . '}',
+            $value instanceof \Throwable => get_debug_type($value) . ': ' . $value->getMessage(),
+            is_string($converted) && ($value instanceof \Stringable || $value instanceof \DateTimeInterface)
+                => $converted,
+            default => $this->normalizeLeaf($value),
+        };
+        return is_string($text) ? $text : self::encode($text);
     }
 
     /** JSON the way the built-in formatters write it: one line, slashes and Unicode unescaped, 1.0 kept. */
@@ -124,13 +166,14 @@ final readonly class ContextNormalizer
         $result = [];
         foreach ($values as $key => $value) {
             if (count($result) === $kept) {
-                $result[$key] = '[item limit]';
+                $result[$key] = MessageContext::ITEM_LIMIT;
                 break;
             }
             $result[$key] = match (true) {
                 $redact && $this->isRedacted($key) => '[redacted]',
                 // The commonest values skip the calls.
                 $value === null, is_int($value), is_bool($value) => $value,
+                is_string($value) => $this->normalizeString($value),
                 default => $this->normalizeValue($value, $depth + 1, $remaining, $redact),
             };
         }
@@ -140,22 +183,20 @@ final readonly class ContextNormalizer
     private function normalizeValue(mixed $value, int $depth, int &$remaining, bool $redact): mixed
     {
         if (!is_array($value) && !$value instanceof \Throwable) {
-            return $this->normalizeLeaf($value);
+            $leaf = $this->normalizeLeaf($value);
+            return is_string($leaf) ? $this->normalizeString($leaf) : $leaf;
         }
         if ($depth >= $this->maxDepth) {
             return '[depth limit]';
         }
         return is_array($value)
             ? $this->normalizeArray($value, $depth, $remaining, $redact)
-            : $this->normalizeArray($this->describe($value), $depth, $remaining, false);
+            : $this->normalizeArray(ExceptionContext::describe($value, $remaining), $depth, $remaining, false);
     }
 
-    /** A value that does not nest: anything but an array or an exception. */
+    /** A value that does not nest: anything but an array or an exception. Text still needs normalizeString(). */
     private function normalizeLeaf(mixed $value): mixed
     {
-        if (is_string($value)) {
-            return $this->normalizeString($value);
-        }
         if (is_float($value) && !is_finite($value)) {
             // JSON has no such numbers; (string) NAN raises a warning since PHP 8.5.
             return is_nan($value) ? 'NAN' : ($value > 0 ? 'INF' : '-INF');
@@ -183,45 +224,6 @@ final readonly class ContextNormalizer
         return isset($this->redacted[is_int($key) ? $key : strtolower($key)]);
     }
 
-    /** @return array<string, mixed> */
-    private function describe(\Throwable $exception): array
-    {
-        $description = $this->summarize($exception);
-        // The chain as a list, the root cause last: a list costs no depth, so a long chain keeps its root cause.
-        $chain = [];
-        for ($previous = $exception->getPrevious(); $previous !== null; $previous = $previous->getPrevious()) {
-            if (count($chain) === $this->maxItems) {
-                break;
-            }
-            $chain[] = $this->summarize($previous);
-        }
-        if ($chain !== []) {
-            $description['previous'] = $chain;
-        }
-        return $description;
-    }
-
-    /** @return array<string, mixed> */
-    private function summarize(\Throwable $exception): array
-    {
-        // A frame names the call and where it was made, never its arguments or object.
-        $trace = [];
-        foreach (array_slice($exception->getTrace(), 0, $this->maxItems) as $frame) {
-            $call = ($frame['class'] ?? '') . ($frame['type'] ?? '') . $frame['function'] . '()';
-            $trace[] = isset($frame['file'])
-                ? $frame['file'] . ':' . ($frame['line'] ?? 0) . ' ' . $call
-                : '[internal] ' . $call;
-        }
-        return [
-            'class' => get_debug_type($exception),
-            'message' => $exception->getMessage(),
-            'code' => $exception->getCode(),
-            'file' => $exception->getFile(),
-            'line' => $exception->getLine(),
-            'trace' => $trace,
-        ];
-    }
-
     private function stringify(\DateTimeInterface|\Stringable $value): string
     {
         // User-defined conversions may throw or emit warnings. Neither should break a log call.
@@ -232,13 +234,12 @@ final readonly class ContextNormalizer
             throw new \ErrorException($message, 0, $severity, $file, $line);
         });
         try {
-            $text = $value instanceof \DateTimeInterface ? $value->format($this->dateFormat) : (string) $value;
+            return $value instanceof \DateTimeInterface ? $value->format($this->dateFormat) : (string) $value;
         } catch (\Throwable) {
             return '[unprintable:' . get_debug_type($value) . ']';
         } finally {
             restore_error_handler();
         }
-        return $this->normalizeString($text);
     }
 
     private function normalizeString(string $value): string
@@ -249,7 +250,7 @@ final readonly class ContextNormalizer
             for ($i = 0; $i < 3 && $length > 0 && (ord($value[$length]) & 0xC0) === 0x80; ++$i) {
                 --$length;
             }
-            $value = substr($value, 0, $length) . '[truncated]';
+            $value = substr($value, 0, $length) . self::TRUNCATED;
         }
         return self::validUtf8($value);
     }

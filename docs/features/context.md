@@ -53,7 +53,7 @@ $logger->error('Import failed', ['exception' => $e]);
 
 Each frame reads `file:line call()` — where the call was made and what was called; frames inside PHP itself read `[internal] call()`. Arguments and objects are never written, also when `zend.exception_ignore_args` is off.
 
-`previous` lists the rest of the exception chain, the direct cause first and the root cause last, each with the same fields but `previous`. A list costs no depth, so a long chain keeps its root cause whatever `maxDepth` is; it is cut only at `maxItems` entries, like the trace.
+`previous` lists the rest of the exception chain, the direct cause first and the root cause last. Each cause has the same fields except `previous`. The flat list keeps the nesting depth constant as the chain grows. The list, its entries and all stack frames share the context's item limit. A long trace can leave too few entries for the full chain.
 
 A placeholder for the exception, `{exception}`, reads `App\Import\ImportException: Row 17 is invalid` in the message; the description above stays in the context.
 

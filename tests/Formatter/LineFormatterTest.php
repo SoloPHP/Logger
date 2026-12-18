@@ -113,6 +113,14 @@ final class LineFormatterTest extends TestCase
         self::assertSame(2, $value->conversions);
     }
 
+    public function testOmittedMessageDoesNotEvaluateItsPlaceholders(): void
+    {
+        $value = new CountingStringable();
+        $record = $this->record('Value {value}', ['value' => $value]);
+        self::assertSame('INFO', (new LineFormatter('{level}'))->format($record));
+        self::assertSame(0, $value->conversions);
+    }
+
     public function testTemplateMustFitOnOneLine(): void
     {
         $this->expectException(\InvalidArgumentException::class);

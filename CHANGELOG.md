@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.0.1 — 2026-12-18
+
+The public API and runtime requirements are unchanged. Existing rotation state files remain readable.
+
+### Fixed
+
+- Interval rotation waits for the full interval, even when the first write lands just before a second boundary.
+- Interval and calendar rotation reject a lock file with multiple hard links before writing, preventing accidental truncation of another file.
+- Placeholders for redacted arrays now read `[redacted]`. String-backed enum values follow the same UTF-8 and length rules as other strings.
+- A placeholder cut at a multibyte character boundary gets a single `[truncated]` marker.
+
+### Performance
+
+- Built-in formatters expand placeholders in one pass, stop at the message limit and reuse date and `Stringable` conversions across the message and context.
+- `LineFormatter` skips message interpolation and time formatting when the template omits those fields.
+- Exception chains share one limit for formatting stack frames.
+- `FileWriter` reads the clock only to check a time limit or name an archive.
+
 ## 2.0.0 — 2026-11-01
 
 A rewrite around three parts — a writer, a formatter and a clock — with rotation coordinated across processes, one bounded line per record in every format, and output failures that throw instead of disappearing. See the [upgrade guide](UPGRADE.md).

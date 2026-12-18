@@ -4,9 +4,15 @@ declare(strict_types=1);
 
 namespace Solo\Logger\Writer;
 
-/** @internal The write loop the built-in writers share; not part of the public API. */
+/** @internal Low-level file and stream operations. */
 final class StreamIo
 {
+    /** @param array<int|string, int> $entry an lstat() result */
+    public static function isRegularFile(array $entry): bool
+    {
+        return ($entry['mode'] & 0170000) === 0100000;
+    }
+
     /**
      * Write all of $data, then flush it to the operating system.
      *

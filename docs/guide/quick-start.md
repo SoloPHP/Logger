@@ -75,7 +75,7 @@ $logger->info('User {user} bought {count} items', ['user' => 'ann', 'count' => 3
 // [2026-11-01T09:30:00.123456+00:00] INFO: User ann bought 3 items {"user":"ann","count":3}
 ```
 
-Anything that becomes text or a number is interpolated: strings, numbers, booleans, `null`, enums, dates, `Stringable` objects. An exception reads as its class and message. Arrays are not interpolated. All values also stay in the context, so nothing is lost when a placeholder is missing or misspelled, and queries in JSON or logfmt read the fields there.
+Placeholders accept strings, numbers, booleans, `null`, enums, dates and `Stringable` objects. An exception reads as its class and message. An array leaves the placeholder unchanged unless its key is [redacted](/features/context#redaction), in which case it reads `[redacted]`. JSON and logfmt keep the context fields available for queries, subject to the [context limits](/features/context#limits).
 
 ## Exceptions
 

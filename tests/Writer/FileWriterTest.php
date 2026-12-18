@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Solo\Logger\Tests\Writer;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use Psr\Clock\ClockInterface;
 use Solo\Logger\Rotation\RotationOptions;
 use Solo\Logger\Rotation\Schedule;
 use Solo\Logger\Tests\Support\MutableClock;
@@ -14,6 +15,65 @@ use Solo\Logger\Writer\WriteException;
 
 final class FileWriterTest extends TemporaryDirectoryTestCase
 {
+    public function testOnlyTimedWritesAndArchiveNamesNeedTheClock(): void
+    {
+        $path = $this->directory . '/app.log';
+        $clock = $this->createMock(ClockInterface::class);
+        $clock->expects(self::once())->method('now')->willReturn(new \DateTimeImmutable('2026-11-01T12:00:00Z'));
+        (new FileWriter($path, clock: $clock))->write('a');
+        $writer = new FileWriter($path, new RotationOptions(maxBytes: 4), $clock);
+        $writer->write('b');
+        $writer->write('c');
+        self::assertSame("a\nb\n", file_get_contents($path . '.2026-11-01_12-00-00.000000+0000.0'));
+    }
+
+    public function testIntervalSpansAFullSecondEvenWhenTheFirstWriteWasLateInASecond(): void
+    {
+        $path = $this->directory . '/app.log';
+        $options = new RotationOptions(intervalSeconds: 1);
+        $clock = new MutableClock(new \DateTimeImmutable('2026-12-18T12:00:00.999000Z'));
+        (new FileWriter($path, $options, $clock))->write('first');
+        $writer = new FileWriter($path, $options, $clock);
+        $clock->time = $clock->time->modify('+1 millisecond');
+        $writer->write('second');
+        self::assertSame([], $this->archives($path));
+        $clock->time = $clock->time->modify('+999 milliseconds');
+        $writer->write('third');
+        self::assertSame("first\nsecond\n", file_get_contents($this->archives($path)[0]));
+        self::assertSame("third\n", file_get_contents($path));
+    }
+
+    public function testIntervalAcceptsExistingWholeSecondState(): void
+    {
+        $path = $this->directory . '/app.log';
+        file_put_contents($path, "existing\n");
+        $stat = stat($path);
+        $clock = new MutableClock();
+        file_put_contents($path . '.lock', json_encode([
+            'dev' => $stat['dev'],
+            'ino' => $stat['ino'],
+            'startedAt' => $clock->time->getTimestamp() - 10,
+        ], JSON_THROW_ON_ERROR));
+        (new FileWriter($path, new RotationOptions(intervalSeconds: 10), $clock))->write('new');
+        self::assertSame("existing\n", file_get_contents($this->archives($path)[0]));
+    }
+
+    public function testRotationStateCannotTruncateAHardLinkedFile(): void
+    {
+        self::skipOnWindows('Requires POSIX link counts.');
+        $path = $this->directory . '/app.log';
+        $other = $this->directory . '/other.log';
+        file_put_contents($other, "keep\n");
+        link($other, $path . '.lock');
+        try {
+            (new FileWriter($path, new RotationOptions(intervalSeconds: 60)))->write('record');
+            self::fail('Expected the shared lock file to be refused.');
+        } catch (WriteException $e) {
+            self::assertStringContainsString('lock file', $e->getMessage());
+        }
+        self::assertSame("keep\n", file_get_contents($other));
+    }
+
     public function testSizeRotationUsesFreshSizeAndIncludesTheIncomingRecord(): void
     {
         $path = $this->directory . '/app.log';
@@ -161,10 +221,20 @@ final class FileWriterTest extends TemporaryDirectoryTestCase
         self::assertSame("x\n", file_get_contents($path));
     }
 
-    public function testExistingFileGetsAnExplicitPeriodOnFirstAdoption(): void
+    /** @return array<string, array{string|null}> */
+    public static function lockFilesWithoutAPeriod(): array
+    {
+        return ['missing' => [null], 'interrupted' => ['{"dev":']];
+    }
+
+    #[DataProvider('lockFilesWithoutAPeriod')]
+    public function testExistingFileGetsAnExplicitPeriodOnFirstAdoption(?string $state): void
     {
         $path = $this->directory . '/app.log';
         file_put_contents($path, "existing\n");
+        if ($state !== null) {
+            file_put_contents($path . '.lock', $state);
+        }
         touch($path, 1);
         $clock = new MutableClock();
         $writer = new FileWriter($path, new RotationOptions(intervalSeconds: 5), $clock);

@@ -8,10 +8,14 @@ final class CountingStringable implements \Stringable
 {
     public int $conversions = 0;
 
+    public function __construct(private readonly string $text = 'converted')
+    {
+    }
+
     #[\Override]
     public function __toString(): string
     {
         ++$this->conversions;
-        return 'converted';
+        return $this->text;
     }
 }

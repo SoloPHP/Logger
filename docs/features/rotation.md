@@ -68,7 +68,9 @@ An archive is named after the moment of its rotation. With `Schedule::Daily`, th
 
 ### Interval
 
-`intervalSeconds` counts from the start of the period, not from the last write, so steady traffic does not postpone a rotation. `86400` rotates a day after the period began, not at midnight: the timezone and daylight saving time do not change it.
+`intervalSeconds` measures elapsed time from the start of the period with microsecond precision. A period that starts at `10:00:00.900` with a one-second interval rotates on the first write at or after `10:00:01.900`. Steady traffic cannot postpone rotation. An interval of `86400` lasts 24 hours through timezone and daylight saving changes.
+
+When upgrading from 2.0.0, keep the existing `.lock` file. The writer reads the stored start time in whole seconds and records microseconds when the next period starts.
 
 ## Retention
 
@@ -97,6 +99,7 @@ The contract:
 
 - Every writer of a path uses this package **with the same rotation options** — and, with a `schedule`, a clock in the same timezone, or each writer rotates at its own midnight.
 - `app.log.lock` is persistent state, not a temporary file. Keep it while writers run; the application's user must be able to create and write it.
+- Interval and calendar rotation rewrite this state. They refuse a lock file with multiple hard links to avoid truncating another file.
 - No external tool — `logrotate`, `copytruncate` — rotates or truncates these files while writers run.
 
 ## Filesystem

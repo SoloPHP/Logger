@@ -11,8 +11,10 @@ final readonly class LineFormatter implements FormatterInterface
 {
     public const string DEFAULT_TEMPLATE = '[{time}] {channel}{level}: {message}{context}';
 
-    private ContextNormalizer $normalizer;
+    private RecordFields $fields;
     private bool $writesContext;
+    private bool $writesMessage;
+    private bool $writesTime;
 
     /** @param string|null $dateFormat the format of every date written, the normalizer's when null */
     public function __construct(
@@ -20,27 +22,28 @@ final readonly class LineFormatter implements FormatterInterface
         ?string $dateFormat = null,
         ?ContextNormalizer $normalizer = null,
     ) {
-        $normalizer ??= new ContextNormalizer();
-        $this->normalizer = $dateFormat === null ? $normalizer : $normalizer->withDateFormat($dateFormat);
+        $this->fields = new RecordFields($dateFormat, $normalizer);
         // The template and the date format are trusted configuration, written as they are: they must fit on a line.
-        if (strpbrk($template . $this->normalizer->dateFormat, "\r\n") !== false) {
+        if (strpbrk($template . $this->fields->dateFormat(), "\r\n") !== false) {
             throw new \InvalidArgumentException('The template and the date format must fit on one line.');
         }
         $this->writesContext = str_contains($template, '{context}');
+        $this->writesMessage = str_contains($template, '{message}');
+        $this->writesTime = str_contains($template, '{time}');
     }
 
     #[\Override]
     public function format(LogRecord $record): string
     {
-        $context = $this->writesContext ? $this->normalizer->normalize($record->context) : [];
+        $context = $this->writesContext ? $this->fields->context($record) : [];
 
         // Everything the record supplies is escaped onto one line.
         // Like {context}, {channel} brings its own separator, so the default line reads the same without one.
         return strtr($this->template, [
-            '{time}' => $record->time->format($this->normalizer->dateFormat),
+            '{time}' => $this->writesTime ? $record->time->format($this->fields->dateFormat()) : '',
             '{channel}' => $record->channel === null ? '' : self::escape($record->channel) . '.',
             '{level}' => self::escape(strtoupper($record->level)),
-            '{message}' => self::escape($this->normalizer->interpolate($record->message, $record->context)),
+            '{message}' => $this->writesMessage ? self::escape($this->fields->message($record, $context)) : '',
             '{context}' => $context === [] ? '' : ' ' . ContextNormalizer::encode((object) $context),
         ]);
     }

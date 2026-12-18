@@ -30,12 +30,12 @@ $logger->error('{method} {path}: {exception}', [
 // [2026-11-01T09:30:00.123456+00:00] ERROR: GET /tasks: RuntimeException: Connection refused {"method":"GET",…}
 ```
 
-- An exception reads as its class and message; its full description stays in the context.
-- Arrays stay in the context only, and so does a key the message does not name.
-- A [redacted](/features/context#redaction) key reads `[redacted]`.
-- The message is then cut at the normalizer's `maxStringLength`, 16 KiB by default, and invalid UTF-8 in it becomes U+FFFD.
+- An exception reads as its class and message. The context includes its full description, subject to the [context limits](/features/context#limits).
+- Missing keys and arrays leave the placeholder unchanged. A [redacted](/features/context#redaction) key always reads `[redacted]`, even when its value is an array.
+- Placeholders resolve against the original context, including keys beyond `maxItems`. A replacement containing `{another_key}` stays literal.
+- Expansion stops when the message would exceed `maxStringLength` (16 KiB by default). The formatter cuts at a UTF-8 character boundary, adds `[truncated]` and replaces invalid UTF-8 with U+FFFD.
 
-Only the values the message names are converted for it, so a placeholder costs nothing for the rest of the context.
+The built-in formatters convert a date or `Stringable` once per key per record. The context and every occurrence of that placeholder use the same result.
 
 ## LineFormatter
 
@@ -61,7 +61,9 @@ $formatter = new LineFormatter(
 | `{message}` | The message with its placeholders replaced |
 | `{context}` | A space and the context as JSON; nothing when the context is empty |
 
-The default template is `LineFormatter::DEFAULT_TEMPLATE`: `'[{time}] {channel}{level}: {message}{context}'`. Like `{context}`, `{channel}` brings its own separator, so a logger without a channel writes `[…] INFO: …` and one with a channel `[…] payments.INFO: …`. A template without `{context}` writes messages only — and leaves out exceptions too, which reach the line through the context.
+The default template is `LineFormatter::DEFAULT_TEMPLATE` (`'[{time}] {channel}{level}: {message}{context}'`). The `{channel}` token includes its own separator, so a logger without a channel writes `[…] INFO: …` and one with a channel writes `[…] payments.INFO: …`.
+
+Omitting `{context}` skips full context normalization. The message can still include `{exception}` as `Class: message`. Omitting `{message}` skips interpolation, and omitting `{time}` skips formatting the record time.
 
 ### Escaping
 
